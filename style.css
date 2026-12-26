@@ -32,6 +32,8 @@ section {
 h1 { font-size: 2.2rem; }
 h2 { font-size: 1.8rem; line-height: 1.2; max-width: 100%; overflow-wrap: anywhere; }
 .hint { opacity: .8; }
+.small { font-size: .85rem; }
+#status:empty { display: none; }
 
 form { width: min(100%, 360px); display: flex; flex-direction: column; gap: 14px; }
 
@@ -50,7 +52,7 @@ form { width: min(100%, 360px); display: flex; flex-direction: column; gap: 14px
 .picker:focus-within { border-color: #f4c95d; }
 #thumb { max-width: 100%; max-height: 28vh; border-radius: 10px; }
 
-input[type="text"] {
+input[type="text"], input[type="url"] {
   font: inherit;
   font-size: 1.1rem;
   padding: 14px 16px;

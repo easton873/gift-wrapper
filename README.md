@@ -3,7 +3,12 @@
 Wrap a picture of a present that isn't there yet. Choose an image, name it,
 hand over your phone, and let them scratch off the paper.
 
-Plain static files, no build step. The picture stays on the phone.
+To send a present instead, paste a link to the picture (Google Drive, Dropbox
+or an image address, shared with anyone who has the link) and tap **Send as a
+link**. Anyone with that link can see the picture.
+
+Plain static files, no build step. A picture chosen from
+the phone stays on the phone.
 
 ## Run locally
 

@@ -1,4 +1,5 @@
-// Everything runs in the browser; the picture never leaves the phone.
+// Everything runs in the browser. A chosen picture never leaves the phone; a
+// linked picture stays wherever it is hosted.
 const REVEAL_AT = 0.6;   // fraction of paper to scratch off before the button appears
 const GRID = 50;         // resolution used to measure how much is gone
 const BRUSH = 0.065;     // finger radius, as a fraction of the box width
@@ -8,46 +9,186 @@ const paper = $('paper');
 const ctx = paper.getContext('2d');
 
 let imageUrl = null;
+let linkUrl = null; // set when the picture is a web link, so it can be sent
+let loadId = 0; // ignores pictures that finish loading after a newer choice
 let giftName = '';
 let cleared = new Set();
 let fingers = new Map(); // pointerId -> last position
 let opened = false;
 
-// ---------- setup screen ----------
+// ---------- links ----------
 
-function updateWrapButton() {
-  $('wrap').disabled = !(imageUrl && $('name').value.trim());
+const DEFAULT_PICKER = '📷 Choose a picture';
+const DEFAULT_HELP = $('linkHelp').textContent;
+
+// Turns whatever was pasted into an address an <img> can show.
+function toImageUrl(text) {
+  const match = text.match(/https:\/\/\S+/); // share sheets may add words around it
+  if (!match) throw new Error('Paste a link that starts with https://');
+  let url;
+  try {
+    url = new URL(match[0]);
+  } catch {
+    throw new Error("That doesn't look like a link");
+  }
+  const host = url.hostname;
+  if (host === 'photos.app.goo.gl' || host === 'photos.google.com') {
+    throw new Error("Google Photos links don't work. Save the picture to Google Drive and share that instead");
+  }
+  if (host === 'share.icloud.com' || host === 'www.icloud.com') {
+    throw new Error("iCloud links don't work. Use Google Drive or Dropbox instead");
+  }
+  if (host === 'drive.google.com') {
+    const id = url.pathname.match(/\/file\/d\/([\w-]+)/)?.[1] || url.searchParams.get('id');
+    if (!id) throw new Error('Share a single picture from Drive, not a folder');
+    const out = new URL('https://drive.google.com/thumbnail');
+    out.searchParams.set('id', id);
+    out.searchParams.set('sz', 'w1600');
+    const key = url.searchParams.get('resourcekey');
+    if (key) out.searchParams.set('resourcekey', key);
+    return out.href;
+  }
+  if (host === 'www.dropbox.com' || host === 'dropbox.com') {
+    url.searchParams.delete('dl');
+    url.searchParams.set('raw', '1');
+  }
+  return url.href;
 }
 
-$('file').addEventListener('change', async () => {
-  const file = $('file').files[0];
-  if (!file) return;
-  const url = URL.createObjectURL(file);
+// The name and picture are encoded so the link itself isn't a spoiler. The part
+// after # is never sent to the web server.
+function makeShareLink(image, name) {
+  const bytes = new TextEncoder().encode(JSON.stringify([image, name]));
+  const code = btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return `${location.href.split('#')[0]}#g=${code}`;
+}
+
+function readShareLink() {
+  if (!location.hash.startsWith('#g=')) return null;
+  try {
+    const raw = atob(location.hash.slice(3).replace(/-/g, '+').replace(/_/g, '/'));
+    const json = new TextDecoder().decode(Uint8Array.from(raw, (ch) => ch.charCodeAt(0)));
+    const [image, name] = JSON.parse(json);
+    if (typeof name !== 'string' || !image.startsWith('https://')) return null;
+    return { image, name };
+  } catch {
+    return null;
+  }
+}
+
+// ---------- setup screen ----------
+
+function updateButtons() {
+  const ready = imageUrl && $('name').value.trim();
+  $('wrap').disabled = !ready;
+  $('send').disabled = !ready;
+  $('send').hidden = !$('link').value.trim();
+  $('status').textContent = '';
+  $('output').hidden = true;
+}
+
+function clearPicture() {
+  loadId++;
+  if (imageUrl?.startsWith('blob:')) URL.revokeObjectURL(imageUrl);
+  imageUrl = linkUrl = null;
+  $('thumb').hidden = true;
+  $('thumb').removeAttribute('src');
+  $('pickerText').textContent = DEFAULT_PICKER;
+  $('linkHelp').textContent = DEFAULT_HELP;
+}
+
+// Shows the picture in the setup screen, or returns false if it won't load.
+async function usePicture(url) {
+  const id = ++loadId;
   const probe = new Image();
   probe.src = url;
   try {
     await probe.decode();
   } catch {
-    URL.revokeObjectURL(url);
-    $('pickerText').textContent = "😕 Couldn't open that one. Try another picture";
-    return;
+    return id === loadId ? false : null;
   }
-  if (imageUrl) URL.revokeObjectURL(imageUrl);
+  if (id !== loadId) return null; // superseded
   imageUrl = url;
   $('thumb').src = url;
   $('thumb').hidden = false;
-  $('pickerText').textContent = 'Change picture';
-  updateWrapButton();
+  return true;
+}
+
+$('file').addEventListener('change', async () => {
+  const file = $('file').files[0];
+  if (!file) return;
+  $('link').value = '';
+  clearPicture();
+  updateButtons();
+  const url = URL.createObjectURL(file);
+  const ok = await usePicture(url);
+  if (ok) $('pickerText').textContent = 'Change picture';
+  else URL.revokeObjectURL(url);
+  if (ok === false) $('pickerText').textContent = "😕 Couldn't open that one. Try another picture";
+  updateButtons();
 });
 
-$('name').addEventListener('input', updateWrapButton);
+let linkTimer;
+$('link').addEventListener('input', () => {
+  clearTimeout(linkTimer);
+  $('file').value = '';
+  clearPicture();
+  updateButtons();
+  const text = $('link').value.trim();
+  if (!text) return;
+  linkTimer = setTimeout(async () => {
+    let url;
+    try {
+      url = toImageUrl(text);
+    } catch (err) {
+      $('linkHelp').textContent = `😕 ${err.message}`;
+      return;
+    }
+    $('linkHelp').textContent = 'Loading the picture…';
+    const ok = await usePicture(url);
+    if (ok === null) return;
+    if (ok) linkUrl = url;
+    $('linkHelp').textContent = ok
+      ? '✅ Got it'
+      : '😕 Couldn\'t load a picture from that. Check it\'s shared as “Anyone with the link”';
+    updateButtons();
+  }, 400);
+});
+
+$('name').addEventListener('input', updateButtons);
+
+$('send').addEventListener('click', async () => {
+  const link = makeShareLink(linkUrl, $('name').value.trim());
+  if (navigator.share) {
+    try {
+      await navigator.share({ title: '🎁 A present for you!', url: link });
+      return;
+    } catch (err) {
+      if (err.name === 'AbortError') return; // they closed the share sheet
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(link);
+    $('status').textContent = 'Link copied! Paste it into a message.';
+  } catch {
+    $('status').textContent = 'Copy this link:';
+    $('output').value = link;
+    $('output').hidden = false;
+    $('output').select();
+  }
+});
 
 $('form').addEventListener('submit', (e) => {
   e.preventDefault();
   if ($('wrap').disabled) return;
-  giftName = $('name').value.trim();
   document.activeElement.blur(); // close the keyboard
-  $('photo').src = imageUrl;
+  showGift(imageUrl, $('name').value.trim());
+});
+
+function showGift(image, name) {
+  giftName = name;
+  $('photo').src = image;
   $('photo').alt = '';
   $('setup').hidden = true;
   $('gift').hidden = false;
@@ -56,25 +197,45 @@ $('form').addEventListener('submit', (e) => {
   fingers = new Map();
   $('title').textContent = 'A present for you!';
   $('title').classList.remove('pop');
+  $('subtitle').textContent = 'Swipe to tear off the wrapping paper';
   $('subtitle').hidden = false;
   $('unwrap').hidden = true;
   $('again').hidden = true;
+  $('again').textContent = 'Wrap another present';
   $('card').classList.remove('twirl');
   paper.classList.remove('gone');
   drawPaper();
-});
+}
 
-$('again').addEventListener('click', () => {
+function showSetup() {
   $('form').reset();
-  URL.revokeObjectURL(imageUrl);
-  imageUrl = null;
+  clearPicture();
+  updateButtons();
   $('photo').removeAttribute('src');
-  $('thumb').hidden = true;
-  $('pickerText').textContent = '📷 Choose a picture';
-  updateWrapButton();
   $('gift').hidden = true;
   $('setup').hidden = false;
+}
+
+$('again').addEventListener('click', () => {
+  history.replaceState(null, '', location.pathname + location.search);
+  showSetup();
 });
+
+$('photo').addEventListener('error', () => {
+  if (!$('photo').getAttribute('src')) return;
+  $('subtitle').textContent = "😕 The picture didn't load. Ask the sender to check it's still shared.";
+  $('subtitle').hidden = false;
+  $('again').hidden = false;
+});
+
+// Opening a present link goes straight to the wrapped gift.
+function openFromLink() {
+  const gift = readShareLink();
+  if (!gift) return;
+  showGift(gift.image, gift.name);
+  $('again').textContent = 'Wrap your own present';
+}
+window.addEventListener('hashchange', openFromLink);
 
 // ---------- wrapping paper ----------
 
@@ -264,3 +425,5 @@ function confetti() {
     requestAnimationFrame(frame);
   });
 }
+
+openFromLink();
